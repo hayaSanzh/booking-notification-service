@@ -1,0 +1,16 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5433/notification_test_db
+    username: notification
+    password: notification123
+
+  flyway:
+    clean-disabled: false
+
+  rabbitmq:
+    host: localhost
+    port: 5672
+
+logging:
+  level:
+    com.notification: DEBUG
