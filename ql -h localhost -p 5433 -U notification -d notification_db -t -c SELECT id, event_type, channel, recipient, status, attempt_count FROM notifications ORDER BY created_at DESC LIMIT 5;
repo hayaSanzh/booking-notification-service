@@ -1,6 +1,0 @@
-                  id                  |   event_type    | channel |    recipient     | status | attempt_count |         created_at         
---------------------------------------+-----------------+---------+------------------+--------+---------------+----------------------------
- 3bab14ab-860d-4d7f-a926-0b2606e7b0d0 | BOOKING_CREATED | MOCK    | test@example.com | SENT   |             1 | 2026-02-06 14:24:41.875225
- c2ba03ab-4c7a-4096-af1d-f04c76274992 | BOOKING_CREATED | EMAIL   | test@example.com | SENT   |             1 | 2026-02-06 14:24:41.84961
-(2 rows)
-
