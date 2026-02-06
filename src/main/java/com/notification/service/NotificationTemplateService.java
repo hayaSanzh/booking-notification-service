@@ -5,7 +5,7 @@ import com.notification.dto.NotificationContent;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import java.time.ZoneId;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
 /**
@@ -16,8 +16,7 @@ import java.time.format.DateTimeFormatter;
 public class NotificationTemplateService {
 
     private static final DateTimeFormatter DATE_TIME_FORMATTER = 
-            DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
-                    .withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
 
     /**
      * Generate notification content based on event type.
@@ -33,16 +32,16 @@ public class NotificationTemplateService {
     }
 
     private NotificationContent generateBookingCreatedContent(BookingEvent event) {
-        String subject = "Booking Confirmed - " + formatDateTime(event);
+        String subject = "Booking Confirmed - " + getResourceName(event);
         
         String message = String.format("""
-                Dear Customer,
+                Dear %s,
                 
                 Your booking has been confirmed!
                 
                 Booking Details:
                 - Booking ID: %s
-                - Resource ID: %s
+                - Resource: %s
                 - Start: %s
                 - End: %s
                 
@@ -51,10 +50,11 @@ public class NotificationTemplateService {
                 Best regards,
                 Booking System
                 """,
+                getCustomerName(event),
                 event.getBookingId(),
-                event.getResourceId(),
-                formatInstant(event.getStartAt()),
-                formatInstant(event.getEndAt())
+                getResourceName(event),
+                formatDateTime(event.getStartAt()),
+                formatDateTime(event.getEndAt())
         );
 
         return NotificationContent.builder()
@@ -65,16 +65,16 @@ public class NotificationTemplateService {
     }
 
     private NotificationContent generateBookingCanceledContent(BookingEvent event) {
-        String subject = "Booking Canceled - " + formatDateTime(event);
+        String subject = "Booking Canceled - " + getResourceName(event);
         
         String message = String.format("""
-                Dear Customer,
+                Dear %s,
                 
                 Your booking has been canceled.
                 
                 Canceled Booking Details:
                 - Booking ID: %s
-                - Resource ID: %s
+                - Resource: %s
                 - Original Start: %s
                 - Original End: %s
                 
@@ -83,10 +83,11 @@ public class NotificationTemplateService {
                 Best regards,
                 Booking System
                 """,
+                getCustomerName(event),
                 event.getBookingId(),
-                event.getResourceId(),
-                formatInstant(event.getStartAt()),
-                formatInstant(event.getEndAt())
+                getResourceName(event),
+                formatDateTime(event.getStartAt()),
+                formatDateTime(event.getEndAt())
         );
 
         return NotificationContent.builder()
@@ -96,14 +97,18 @@ public class NotificationTemplateService {
                 .build();
     }
 
-    private String formatDateTime(BookingEvent event) {
-        return formatInstant(event.getStartAt());
+    private String getCustomerName(BookingEvent event) {
+        return event.getUserFullName() != null ? event.getUserFullName() : "Customer";
     }
 
-    private String formatInstant(java.time.Instant instant) {
-        if (instant == null) {
+    private String getResourceName(BookingEvent event) {
+        return event.getResourceName() != null ? event.getResourceName() : "N/A";
+    }
+
+    private String formatDateTime(LocalDateTime dateTime) {
+        if (dateTime == null) {
             return "N/A";
         }
-        return DATE_TIME_FORMATTER.format(instant);
+        return DATE_TIME_FORMATTER.format(dateTime);
     }
 }

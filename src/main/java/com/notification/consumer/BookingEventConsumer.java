@@ -5,6 +5,7 @@ import com.notification.config.RabbitMQConfig;
 import com.notification.dto.BookingEvent;
 import com.notification.entity.NotificationChannel;
 import com.notification.exception.NotificationSendException;
+import com.notification.service.NotificationPersistenceService;
 import com.notification.service.NotificationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * RabbitMQ consumer for booking events.
@@ -27,18 +29,19 @@ import java.util.Map;
 public class BookingEventConsumer {
 
     private final NotificationService notificationService;
+    private final NotificationPersistenceService persistenceService;
     private final NotificationProperties properties;
+    private final RabbitMQConfig rabbitConfig;
     private final RabbitTemplate rabbitTemplate;
 
     /**
      * Main listener for booking events from the main queue.
+     * Queue name is configured via SpEL from properties.
      */
-    @RabbitListener(queues = RabbitMQConfig.QUEUE_NAME)
+    @RabbitListener(queues = "#{rabbitMQConfig.queueName}")
     public void handleBookingEvent(BookingEvent event, Message message) {
         log.info("Received booking event: {} type: {}", event.getEventId(), event.getEventType());
-
-        int attempt = getAttemptCount(message);
-        log.debug("Processing attempt #{} for event {}", attempt, event.getEventId());
+        log.debug("Message headers: {}", message.getMessageProperties().getHeaders());
 
         try {
             // Validate event
@@ -46,6 +49,11 @@ public class BookingEventConsumer {
 
             // Get configured channels
             List<NotificationChannel> channels = getConfiguredChannels();
+            
+            // Get attempt count using first channel (all channels share same attempt)
+            UUID eventUUID = UUID.fromString(event.getEventId());
+            int attempt = getAttemptCount(message, eventUUID, channels.get(0));
+            log.info("Processing attempt #{} for event {}", attempt, event.getEventId());
 
             // Process event
             boolean processed = notificationService.processEvent(event, channels);
@@ -57,6 +65,9 @@ public class BookingEventConsumer {
             }
 
         } catch (NotificationSendException e) {
+            // Get attempt for error handling
+            List<NotificationChannel> channels = getConfiguredChannels();
+            int attempt = getAttemptCount(message, UUID.fromString(event.getEventId()), channels.get(0));
             handleSendException(event, message, attempt, e);
         } catch (Exception e) {
             log.error("Unexpected error processing event {}: {}", event.getEventId(), e.getMessage(), e);
@@ -90,16 +101,50 @@ public class BookingEventConsumer {
     }
 
     /**
-     * Get current attempt count from message headers.
+     * Get current attempt count.
+     * Uses DB record attempt count as source of truth, falls back to headers.
      */
-    private int getAttemptCount(Message message) {
+    @SuppressWarnings("unchecked")
+    private int getAttemptCount(Message message, UUID eventId, NotificationChannel channel) {
+        // First try to get from database (source of truth)
+        UUID channelEventId = persistenceService.createChannelEventId(eventId, channel);
+        int dbAttempt = persistenceService.findByEventId(channelEventId)
+                .map(n -> n.getAttemptCount() + 1) // +1 because we're about to attempt
+                .orElse(1);
+        
+        if (dbAttempt > 1) {
+            log.debug("Got attempt {} from database for event {} channel {}", 
+                    dbAttempt, eventId, channel);
+            return dbAttempt;
+        }
+        
+        // Fallback to header
         MessageProperties props = message.getMessageProperties();
         Map<String, Object> headers = props.getHeaders();
         
         Object attemptHeader = headers.get(RabbitMQConfig.HEADER_X_ATTEMPT);
         if (attemptHeader instanceof Number) {
-            return ((Number) attemptHeader).intValue();
+            int attempt = ((Number) attemptHeader).intValue();
+            log.debug("Got attempt from x-attempt header: {}", attempt);
+            return attempt;
         }
+        
+        // Fallback: count deaths from x-death header
+        Object xDeath = headers.get("x-death");
+        if (xDeath instanceof List) {
+            List<Map<String, Object>> deaths = (List<Map<String, Object>>) xDeath;
+            int totalDeaths = 0;
+            for (Map<String, Object> death : deaths) {
+                Object count = death.get("count");
+                if (count instanceof Number) {
+                    totalDeaths += ((Number) count).intValue();
+                }
+            }
+            if (totalDeaths > 0) {
+                return totalDeaths + 1;
+            }
+        }
+        
         return 1; // First attempt
     }
 
@@ -116,6 +161,9 @@ public class BookingEventConsumer {
 
         int maxAttempts = properties.getRetry().getMaxAttempts();
         
+        // Update status to FAILED for retry tracking
+        markNotificationsAsFailed(event, e.getMessage(), attempt);
+        
         if (attempt >= maxAttempts) {
             log.warn("Max attempts ({}) reached for event {}, sending to DLQ", 
                     maxAttempts, event.getEventId());
@@ -128,20 +176,43 @@ public class BookingEventConsumer {
     }
 
     /**
-     * Send message to appropriate retry queue based on attempt number.
+     * Mark all channel notifications as FAILED for retry.
      */
-    private void sendToRetryQueue(BookingEvent event, Message message, int attempt) {
+    private void markNotificationsAsFailed(BookingEvent event, String error, int attempt) {
+        for (String channelStr : properties.getChannels().getDefaults()) {
+            NotificationChannel channel = NotificationChannel.valueOf(channelStr.toUpperCase());
+            notificationService.markAsFailed(UUID.fromString(event.getEventId()), channel, error, attempt);
+        }
+    }
+
+    /**
+     * Send message to appropriate retry queue based on attempt number.
+     * Creates a new message with updated attempt header to preserve through DLX.
+     */
+    private void sendToRetryQueue(BookingEvent event, Message originalMessage, int attempt) {
         int nextAttempt = attempt + 1;
-        int retryIndex = Math.min(attempt - 1, RabbitMQConfig.RETRY_QUEUE_NAMES.length - 1);
-        String retryQueue = RabbitMQConfig.RETRY_QUEUE_NAMES[retryIndex];
+        List<String> retryQueues = rabbitConfig.getRetryQueueNames();
+        int retryIndex = Math.min(attempt - 1, retryQueues.size() - 1);
+        String retryQueue = retryQueues.get(retryIndex);
         
-        log.info("Sending event {} to retry queue {} (attempt {})", 
-                event.getEventId(), retryQueue, nextAttempt);
+        log.info("Sending event {} to retry queue {} (attempt {} -> {})", 
+                event.getEventId(), retryQueue, attempt, nextAttempt);
 
-        // Update attempt count in headers
-        message.getMessageProperties().setHeader(RabbitMQConfig.HEADER_X_ATTEMPT, nextAttempt);
-
-        rabbitTemplate.send(RabbitMQConfig.RETRY_EXCHANGE_NAME, retryQueue, message);
+        // Create new message with updated headers (preserves through DLX)
+        MessageProperties newProps = new MessageProperties();
+        newProps.setContentType(MessageProperties.CONTENT_TYPE_JSON);
+        newProps.setHeader(RabbitMQConfig.HEADER_X_ATTEMPT, nextAttempt);
+        
+        // Copy existing headers if any
+        originalMessage.getMessageProperties().getHeaders().forEach((key, value) -> {
+            if (!key.equals(RabbitMQConfig.HEADER_X_ATTEMPT)) {
+                newProps.setHeader(key, value);
+            }
+        });
+        
+        Message newMessage = new Message(originalMessage.getBody(), newProps);
+        
+        rabbitTemplate.send(rabbitConfig.getRetryExchangeName(), retryQueue, newMessage);
     }
 
     /**
@@ -153,12 +224,12 @@ public class BookingEventConsumer {
         // Mark notifications as DEAD in database
         for (String channelStr : properties.getChannels().getDefaults()) {
             NotificationChannel channel = NotificationChannel.valueOf(channelStr.toUpperCase());
-            notificationService.markAsDead(event.getEventId(), channel, reason);
+            notificationService.markAsDead(UUID.fromString(event.getEventId()), channel, reason);
         }
 
         // Add reason to headers
         message.getMessageProperties().setHeader("x-dead-reason", reason);
 
-        rabbitTemplate.send(RabbitMQConfig.DLX_EXCHANGE_NAME, "dead", message);
+        rabbitTemplate.send(rabbitConfig.getDlxExchangeName(), rabbitConfig.getDlqRoutingKey(), message);
     }
 }

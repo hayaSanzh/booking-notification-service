@@ -1,6 +1,7 @@
 version: '3.8'
 
 services:
+  # === PostgreSQL Database ===
   notification-db:
     image: postgres:15-alpine
     container_name: notification-db
@@ -20,6 +21,7 @@ services:
     networks:
       - notification-network
 
+  # === RabbitMQ Message Broker ===
   rabbitmq:
     image: rabbitmq:3.12-management-alpine
     container_name: notification-rabbitmq
@@ -27,8 +29,8 @@ services:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "5672:5672"     # AMQP
+      - "15672:15672"   # Management UI
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
@@ -39,36 +41,51 @@ services:
     networks:
       - notification-network
 
+  # === MailHog - SMTP Testing Server ===
   mailhog:
     image: mailhog/mailhog:v1.0.1
     container_name: notification-mailhog
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI
     networks:
       - notification-network
 
+  # === Notification Service Application ===
   notification-service:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: notification-service
     environment:
-      # Database
-      DB_URL: jdbc:postgresql://notification-db:5432/notification_db
-      DB_USERNAME: notification
-      DB_PASSWORD: notification123
-      # RabbitMQ
-      RABBIT_HOST: rabbitmq
-      RABBIT_PORT: 5672
-      RABBIT_USERNAME: guest
-      RABBIT_PASSWORD: guest
-      # SMTP (MailHog)
-      SMTP_HOST: mailhog
-      SMTP_PORT: 1025
-      SMTP_USERNAME: ""
-      SMTP_PASSWORD: ""
-      SMTP_FROM: noreply@notification.local
+      # Spring Profile
+      SPRING_PROFILES_ACTIVE: docker
+      
+      # Database Configuration
+      SPRING_DATASOURCE_URL: jdbc:postgresql://notification-db:5432/notification_db
+      SPRING_DATASOURCE_USERNAME: notification
+      SPRING_DATASOURCE_PASSWORD: notification123
+      
+      # RabbitMQ Configuration
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: guest
+      SPRING_RABBITMQ_PASSWORD: guest
+      
+      # SMTP Configuration (MailHog)
+      SPRING_MAIL_HOST: mailhog
+      SPRING_MAIL_PORT: 1025
+      SPRING_MAIL_USERNAME: ""
+      SPRING_MAIL_PASSWORD: ""
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: "false"
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: "false"
+      
+      # Notification Configuration
+      NOTIFICATION_MAIL_FROM: noreply@booking-system.local
+      
+      # OpenAPI Server URL
+      SERVER_URL: http://localhost:8081
+      
     ports:
       - "8081:8081"
     depends_on:
@@ -76,6 +93,14 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      mailhog:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/swagger-ui.html"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
     networks:
       - notification-network
 

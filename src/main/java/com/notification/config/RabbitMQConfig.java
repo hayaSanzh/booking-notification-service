@@ -1,5 +1,6 @@
 package com.notification.config;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.amqp.core.*;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -8,45 +9,93 @@ import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * RabbitMQ configuration for booking events.
+ * All queue/exchange names are configurable via NotificationProperties.
+ */
 @Configuration
+@RequiredArgsConstructor
 public class RabbitMQConfig {
 
-    // Main exchange and queue
-    public static final String EXCHANGE_NAME = "booking.events.x";
-    public static final String QUEUE_NAME = "booking.events.q";
-    public static final String ROUTING_KEY_CREATED = "booking.created";
-    public static final String ROUTING_KEY_CANCELED = "booking.canceled";
-    public static final String ROUTING_KEY_PATTERN = "booking.*";
-
-    // DLX and DLQ
-    public static final String DLX_EXCHANGE_NAME = "booking.events.dlx";
-    public static final String DLQ_QUEUE_NAME = "booking.events.dlq";
-
-    // Retry queues
-    public static final String RETRY_EXCHANGE_NAME = "booking.events.retry.x";
-    public static final String[] RETRY_QUEUE_NAMES = {
-            "booking.events.retry.1.q",
-            "booking.events.retry.2.q",
-            "booking.events.retry.3.q",
-            "booking.events.retry.4.q",
-            "booking.events.retry.5.q"
-    };
-    public static final int[] RETRY_TTL_MS = {1000, 2000, 5000, 10000, 30000};
+    private final NotificationProperties properties;
 
     // Header for attempt count
     public static final String HEADER_X_ATTEMPT = "x-attempt";
 
+    // === Convenience accessors for queue/exchange names ===
+    
+    public String getExchangeName() {
+        return properties.getRabbitmq().getExchange().getName();
+    }
+
+    public String getQueueName() {
+        return properties.getRabbitmq().getQueue().getName();
+    }
+
+    public String getDlxExchangeName() {
+        return properties.getRabbitmq().getDlx().getExchangeName();
+    }
+
+    public String getDlqQueueName() {
+        return properties.getRabbitmq().getDlx().getQueueName();
+    }
+
+    public String getDlqRoutingKey() {
+        return properties.getRabbitmq().getDlx().getRoutingKey();
+    }
+
+    public String getRetryExchangeName() {
+        return properties.getRabbitmq().getRetry().getExchangeName();
+    }
+
+    public String getRetryReturnRoutingKey() {
+        return properties.getRabbitmq().getRetry().getReturnRoutingKey();
+    }
+
+    /**
+     * Generate retry queue name for given index (1-based).
+     */
+    public String getRetryQueueName(int index) {
+        return properties.getRabbitmq().getRetry().getQueuePrefix() + "." + index + ".q";
+    }
+
+    /**
+     * Get all retry queue names based on configured backoff intervals.
+     */
+    public List<String> getRetryQueueNames() {
+        List<Integer> intervals = properties.getRetry().getBackoffIntervals();
+        List<String> names = new ArrayList<>();
+        for (int i = 1; i <= intervals.size(); i++) {
+            names.add(getRetryQueueName(i));
+        }
+        return names;
+    }
+
+    /**
+     * Get TTL for retry queue by index (0-based).
+     */
+    public int getRetryTtl(int index) {
+        List<Integer> intervals = properties.getRetry().getBackoffIntervals();
+        if (index < intervals.size()) {
+            return intervals.get(index);
+        }
+        return intervals.get(intervals.size() - 1); // Last interval as fallback
+    }
+
     // === Main Exchange ===
     @Bean
     public TopicExchange bookingEventsExchange() {
-        return new TopicExchange(EXCHANGE_NAME, true, false);
+        return new TopicExchange(getExchangeName(), true, false);
     }
 
     // === Main Queue with DLX ===
     @Bean
     public Queue bookingEventsQueue() {
-        return QueueBuilder.durable(QUEUE_NAME)
-                .withArgument("x-dead-letter-exchange", DLX_EXCHANGE_NAME)
+        return QueueBuilder.durable(getQueueName())
+                .withArgument("x-dead-letter-exchange", getDlxExchangeName())
                 .build();
     }
 
@@ -55,19 +104,19 @@ public class RabbitMQConfig {
         return BindingBuilder
                 .bind(bookingEventsQueue())
                 .to(bookingEventsExchange())
-                .with(ROUTING_KEY_PATTERN);
+                .with(properties.getRabbitmq().getRoutingKeys().getPattern());
     }
 
     // === DLX Exchange ===
     @Bean
     public TopicExchange deadLetterExchange() {
-        return new TopicExchange(DLX_EXCHANGE_NAME, true, false);
+        return new TopicExchange(getDlxExchangeName(), true, false);
     }
 
     // === DLQ Queue ===
     @Bean
     public Queue deadLetterQueue() {
-        return QueueBuilder.durable(DLQ_QUEUE_NAME).build();
+        return QueueBuilder.durable(getDlqQueueName()).build();
     }
 
     @Bean
@@ -81,67 +130,44 @@ public class RabbitMQConfig {
     // === Retry Exchange ===
     @Bean
     public DirectExchange retryExchange() {
-        return new DirectExchange(RETRY_EXCHANGE_NAME, true, false);
+        return new DirectExchange(getRetryExchangeName(), true, false);
     }
 
-    // === Retry Queues with TTL ===
+    // === Dynamic Retry Queues ===
     @Bean
-    public Queue retryQueue1() {
-        return createRetryQueue(0);
+    public List<Queue> retryQueues() {
+        List<Integer> intervals = properties.getRetry().getBackoffIntervals();
+        List<Queue> queues = new ArrayList<>();
+        
+        for (int i = 0; i < intervals.size(); i++) {
+            String queueName = getRetryQueueName(i + 1);
+            int ttl = intervals.get(i);
+            
+            Queue queue = QueueBuilder.durable(queueName)
+                    .withArgument("x-message-ttl", ttl)
+                    .withArgument("x-dead-letter-exchange", getExchangeName())
+                    .withArgument("x-dead-letter-routing-key", getRetryReturnRoutingKey())
+                    .build();
+            queues.add(queue);
+        }
+        
+        return queues;
     }
 
+    // === Dynamic Retry Bindings ===
     @Bean
-    public Queue retryQueue2() {
-        return createRetryQueue(1);
-    }
-
-    @Bean
-    public Queue retryQueue3() {
-        return createRetryQueue(2);
-    }
-
-    @Bean
-    public Queue retryQueue4() {
-        return createRetryQueue(3);
-    }
-
-    @Bean
-    public Queue retryQueue5() {
-        return createRetryQueue(4);
-    }
-
-    private Queue createRetryQueue(int index) {
-        return QueueBuilder.durable(RETRY_QUEUE_NAMES[index])
-                .withArgument("x-message-ttl", RETRY_TTL_MS[index])
-                .withArgument("x-dead-letter-exchange", EXCHANGE_NAME)
-                .withArgument("x-dead-letter-routing-key", "booking.retry")
-                .build();
-    }
-
-    // === Retry Bindings ===
-    @Bean
-    public Binding retryBinding1() {
-        return BindingBuilder.bind(retryQueue1()).to(retryExchange()).with(RETRY_QUEUE_NAMES[0]);
-    }
-
-    @Bean
-    public Binding retryBinding2() {
-        return BindingBuilder.bind(retryQueue2()).to(retryExchange()).with(RETRY_QUEUE_NAMES[1]);
-    }
-
-    @Bean
-    public Binding retryBinding3() {
-        return BindingBuilder.bind(retryQueue3()).to(retryExchange()).with(RETRY_QUEUE_NAMES[2]);
-    }
-
-    @Bean
-    public Binding retryBinding4() {
-        return BindingBuilder.bind(retryQueue4()).to(retryExchange()).with(RETRY_QUEUE_NAMES[3]);
-    }
-
-    @Bean
-    public Binding retryBinding5() {
-        return BindingBuilder.bind(retryQueue5()).to(retryExchange()).with(RETRY_QUEUE_NAMES[4]);
+    public List<Binding> retryBindings(DirectExchange retryExchange, List<Queue> retryQueues) {
+        List<Binding> bindings = new ArrayList<>();
+        
+        for (Queue queue : retryQueues) {
+            Binding binding = BindingBuilder
+                    .bind(queue)
+                    .to(retryExchange)
+                    .with(queue.getName());
+            bindings.add(binding);
+        }
+        
+        return bindings;
     }
 
     // === Additional binding for retry routing key ===
@@ -150,7 +176,7 @@ public class RabbitMQConfig {
         return BindingBuilder
                 .bind(bookingEventsQueue())
                 .to(bookingEventsExchange())
-                .with("booking.retry");
+                .with(getRetryReturnRoutingKey());
     }
 
     // === Message Converter ===
@@ -164,5 +190,17 @@ public class RabbitMQConfig {
         RabbitTemplate template = new RabbitTemplate(connectionFactory);
         template.setMessageConverter(jsonMessageConverter());
         return template;
+    }
+
+    // === Listener Container Factory ===
+    @Bean
+    public org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
+            ConnectionFactory connectionFactory) {
+        var factory = new org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory();
+        factory.setConnectionFactory(connectionFactory);
+        factory.setMessageConverter(jsonMessageConverter());
+        factory.setDefaultRequeueRejected(false); // Don't requeue on exception - we handle retry manually
+        factory.setAcknowledgeMode(org.springframework.amqp.core.AcknowledgeMode.AUTO);
+        return factory;
     }
 }

@@ -1,4 +1,4 @@
-package com.notification.consumer;
+package com.notification.integration;
 
 import com.notification.config.RabbitMQConfig;
 import com.notification.dto.BookingEvent;
@@ -54,6 +54,9 @@ class BookingEventConsumerIntegrationTest {
 
     @Autowired
     private NotificationRepository notificationRepository;
+    
+    @Autowired
+    private RabbitMQConfig rabbitConfig;
 
     @BeforeEach
     void setUp() {
@@ -78,8 +81,8 @@ class BookingEventConsumerIntegrationTest {
 
         // When
         rabbitTemplate.convertAndSend(
-                RabbitMQConfig.EXCHANGE_NAME,
-                RabbitMQConfig.ROUTING_KEY_CREATED,
+                rabbitConfig.getExchangeName(),
+                "booking.created",
                 event
         );
 
@@ -113,8 +116,8 @@ class BookingEventConsumerIntegrationTest {
 
         // When
         rabbitTemplate.convertAndSend(
-                RabbitMQConfig.EXCHANGE_NAME,
-                RabbitMQConfig.ROUTING_KEY_CANCELED,
+                rabbitConfig.getExchangeName(),
+                "booking.canceled",
                 event
         );
 
@@ -147,8 +150,8 @@ class BookingEventConsumerIntegrationTest {
 
         // When - send same event twice
         rabbitTemplate.convertAndSend(
-                RabbitMQConfig.EXCHANGE_NAME,
-                RabbitMQConfig.ROUTING_KEY_CREATED,
+                rabbitConfig.getExchangeName(),
+                "booking.created",
                 event
         );
 
@@ -162,8 +165,8 @@ class BookingEventConsumerIntegrationTest {
 
         // Send duplicate
         rabbitTemplate.convertAndSend(
-                RabbitMQConfig.EXCHANGE_NAME,
-                RabbitMQConfig.ROUTING_KEY_CREATED,
+                rabbitConfig.getExchangeName(),
+                "booking.created",
                 event
         );
 

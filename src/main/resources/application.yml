@@ -56,13 +56,35 @@ notification:
       - EMAIL
       - MOCK
   retry:
-    max-attempts: 5
+    max-attempts: ${RETRY_MAX_ATTEMPTS:5}
     backoff-intervals:
-      - 1000
-      - 2000
-      - 5000
-      - 10000
-      - 30000
+      - ${RETRY_INTERVAL_1:1000}
+      - ${RETRY_INTERVAL_2:2000}
+      - ${RETRY_INTERVAL_3:5000}
+      - ${RETRY_INTERVAL_4:10000}
+      - ${RETRY_INTERVAL_5:30000}
+  simulation:
+    fail-smtp: ${SIMULATE_SMTP_FAILURE:false}
+    fail-count: ${SIMULATE_FAIL_COUNT:0}
+  api:
+    base-url: ${API_BASE_URL:}
+  rabbitmq:
+    exchange:
+      name: ${RABBITMQ_EXCHANGE:booking.events.x}
+    queue:
+      name: ${RABBITMQ_QUEUE:booking.events.q}
+    dlx:
+      exchange-name: ${RABBITMQ_DLX_EXCHANGE:booking.events.dlx}
+      queue-name: ${RABBITMQ_DLQ_QUEUE:booking.events.dlq}
+      routing-key: ${RABBITMQ_DLQ_ROUTING_KEY:dead}
+    retry:
+      exchange-name: ${RABBITMQ_RETRY_EXCHANGE:booking.events.retry.x}
+      queue-prefix: ${RABBITMQ_RETRY_QUEUE_PREFIX:booking.events.retry}
+      return-routing-key: ${RABBITMQ_RETRY_RETURN_KEY:booking.retry}
+    routing-keys:
+      created: ${RABBITMQ_ROUTING_KEY_CREATED:booking.created}
+      canceled: ${RABBITMQ_ROUTING_KEY_CANCELED:booking.canceled}
+      pattern: ${RABBITMQ_ROUTING_KEY_PATTERN:booking.*}
 
 # Swagger / OpenAPI
 springdoc:
