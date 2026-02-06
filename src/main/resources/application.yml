@@ -52,7 +52,7 @@ notification:
   mail:
     from: ${SMTP_FROM:noreply@notification.local}
   channels:
-    default:
+    defaults:
       - EMAIL
       - MOCK
   retry:
